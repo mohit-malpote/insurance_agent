@@ -4,6 +4,19 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
+-- Create users table for login and profile onboarding
+CREATE TABLE IF NOT EXISTS users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    username VARCHAR(100) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    age INTEGER,
+    family_members INTEGER,
+    budget NUMERIC,
+    pre_existing_conditions TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+
 -- 2. Drop existing table if exists (for clean re-runs)
 DROP TABLE IF EXISTS insurance_docs;
 

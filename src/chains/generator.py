@@ -64,11 +64,13 @@ class RAGGenerator:
         self,
         query: str,
         chunks: List[Dict[str, Any]],
-        session_id: str = "default_session"
+        session_id: str = "default_session",
+        user_profile: str = "None"
     ) -> str:
         """Generates complete RAG response synchronously with caching."""
+        cache_query = f"{query}|profile:{user_profile}"
         # Check cache
-        cached = self.redis_manager.get_cached_response(query)
+        cached = self.redis_manager.get_cached_response(cache_query)
         if cached:
             logger.info("Serving response from Redis cache.")
             return cached
@@ -77,13 +79,13 @@ class RAGGenerator:
             raise RuntimeError("Gemini LLM is not initialized. Check GEMINI_API_KEY.")
 
         context_str = self.format_context_chunks(chunks)
-        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query)
+        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query, user_profile=user_profile)
 
         response_msg = self.llm.invoke(prompt_text)
         response_text = _extract_text(response_msg.content)
 
         # Save to Redis cache & history
-        self.redis_manager.set_cached_response(query, response_text)
+        self.redis_manager.set_cached_response(cache_query, response_text)
         self.redis_manager.add_user_message(session_id, query)
         self.redis_manager.add_ai_message(session_id, response_text)
 
@@ -93,11 +95,13 @@ class RAGGenerator:
         self,
         query: str,
         chunks: List[Dict[str, Any]],
-        session_id: str = "default_session"
+        session_id: str = "default_session",
+        user_profile: str = "None"
     ) -> Generator[str, None, None]:
         """Streams response tokens for Streamlit UI real-time rendering."""
+        cache_query = f"{query}|profile:{user_profile}"
         # Check cache
-        cached = self.redis_manager.get_cached_response(query)
+        cached = self.redis_manager.get_cached_response(cache_query)
         if cached:
             yield cached
             return
@@ -107,7 +111,7 @@ class RAGGenerator:
             return
 
         context_str = self.format_context_chunks(chunks)
-        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query)
+        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query, user_profile=user_profile)
 
         full_response = ""
         try:
@@ -121,6 +125,6 @@ class RAGGenerator:
             yield f"\n[Generation Error: {e}]"
 
         if full_response:
-            self.redis_manager.set_cached_response(query, full_response)
+            self.redis_manager.set_cached_response(cache_query, full_response)
             self.redis_manager.add_user_message(session_id, query)
             self.redis_manager.add_ai_message(session_id, full_response)

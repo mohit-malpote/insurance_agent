@@ -43,7 +43,8 @@ class NeonClient:
             try:
                 self.embeddings = GoogleGenerativeAIEmbeddings(
                     model="models/gemini-embedding-001",
-                    google_api_key=self.api_key
+                    google_api_key=self.api_key,
+                    output_dimensionality=768
                 )
             except Exception as e:
                 logger.error("Failed to initialize GoogleGenerativeAIEmbeddings: %s", e)

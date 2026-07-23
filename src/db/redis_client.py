@@ -2,6 +2,7 @@ import os
 import time
 import logging
 import redis
+import hashlib
 from typing import Optional, Tuple, Dict, Any, List
 from langchain_community.chat_message_histories import RedisChatMessageHistory
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
@@ -84,7 +85,8 @@ class RedisManager:
 
     def get_cached_response(self, prompt: str) -> Optional[str]:
         """Retrieve cached response for exact prompt match or semantic key."""
-        key = f"cache:prompt:{hash(prompt)}"
+        prompt_hash = hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+        key = f"cache:prompt:{prompt_hash}"
         if self.is_available and self._client:
             try:
                 return self._client.get(key)
@@ -94,7 +96,8 @@ class RedisManager:
 
     def set_cached_response(self, prompt: str, response: str, ttl: int = 3600):
         """Store prompt response in cache with specified TTL (default 1 hour)."""
-        key = f"cache:prompt:{hash(prompt)}"
+        prompt_hash = hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+        key = f"cache:prompt:{prompt_hash}"
         if self.is_available and self._client:
             try:
                 self._client.setex(key, ttl, response)
@@ -102,6 +105,50 @@ class RedisManager:
             except Exception as e:
                 logger.error("Error setting cache in Redis: %s", e)
         self._in_memory_cache[key] = response
+
+    def get_policy_summary(self, policy_id: str) -> Optional[str]:
+        """Retrieve cached ELI5 summary for a policy."""
+        key = f"cache:summary:{policy_id}"
+        if self.is_available and self._client:
+            try:
+                return self._client.get(key)
+            except Exception as e:
+                logger.error("Error reading policy summary from Redis: %s", e)
+        return self._in_memory_cache.get(key)
+
+    def set_policy_summary(self, policy_id: str, summary: str):
+        """Store cached ELI5 summary for a policy permanently (no TTL)."""
+        key = f"cache:summary:{policy_id}"
+        if self.is_available and self._client:
+            try:
+                self._client.set(key, summary)
+                return
+            except Exception as e:
+                logger.error("Error setting policy summary in Redis: %s", e)
+        self._in_memory_cache[key] = summary
+
+    def get_policy_comparison(self, policy_a_id: str, policy_b_id: str) -> Optional[str]:
+        """Retrieve cached comparison matrix for two policies."""
+        sorted_ids = sorted([policy_a_id, policy_b_id])
+        key = f"cache:comparison:{sorted_ids[0]}:{sorted_ids[1]}"
+        if self.is_available and self._client:
+            try:
+                return self._client.get(key)
+            except Exception as e:
+                logger.error("Error reading policy comparison from Redis: %s", e)
+        return self._in_memory_cache.get(key)
+
+    def set_policy_comparison(self, policy_a_id: str, policy_b_id: str, comparison: str):
+        """Store cached comparison matrix for two policies permanently (no TTL)."""
+        sorted_ids = sorted([policy_a_id, policy_b_id])
+        key = f"cache:comparison:{sorted_ids[0]}:{sorted_ids[1]}"
+        if self.is_available and self._client:
+            try:
+                self._client.set(key, comparison)
+                return
+            except Exception as e:
+                logger.error("Error setting policy comparison in Redis: %s", e)
+        self._in_memory_cache[key] = comparison
 
     def get_chat_history(self, session_id: str) -> List[BaseMessage]:
         """Fetch chat history messages for a session."""

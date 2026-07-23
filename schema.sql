@@ -26,10 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_insurance_docs_policy_id ON insurance_docs(policy
 CREATE INDEX IF NOT EXISTS idx_insurance_docs_session_id ON insurance_docs(user_session_id);
 CREATE INDEX IF NOT EXISTS idx_insurance_docs_preloaded ON insurance_docs(is_preloaded);
 
--- 5. HNSW index on vector embedding (Cosine similarity)
-CREATE INDEX IF NOT EXISTS idx_insurance_docs_embedding_hnsw 
-ON insurance_docs USING hnsw (embedding vector_cosine_ops)
-WITH (m = 16, ef_construction = 64);
+
 
 -- 6. GIN index for full-text / BM25 keyword search
 CREATE INDEX IF NOT EXISTS idx_insurance_docs_tsv ON insurance_docs USING gin(tsv);

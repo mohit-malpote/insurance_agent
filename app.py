@@ -217,17 +217,24 @@ with tab1:
         if not selected_policy_id:
             st.warning("Please select a specific policy from the dropdown to generate an ELI5 summary.")
         else:
-            with st.spinner(f"Generating plain-English breakdown for '{selected_policy_label}'..."):
-                # Retrieve policy chunks
-                chunks = retriever.retrieve_and_rerank(
-                    query="room rent capping pre post hospitalization waiting period copay cover",
-                    policy_id=selected_policy_id,
-                    top_k_initial=10,
-                    top_k_final=5
-                )
-                eli5_summary = eli5.summarize(policy_name=selected_policy_label, chunks=chunks)
-                st.markdown(f"### 🎈 Plain-English Breakdown: {selected_policy_label}")
-                st.info(eli5_summary)
+            cached_summary = redis_mgr.get_policy_summary(selected_policy_id)
+            if cached_summary:
+                st.markdown(f"### 🎈 Plain-English Breakdown: {selected_policy_label} (Served from Cache)")
+                st.info(cached_summary)
+            else:
+                with st.spinner(f"Generating plain-English breakdown for '{selected_policy_label}'..."):
+                    # Retrieve policy chunks
+                    chunks = retriever.retrieve_and_rerank(
+                        query="room rent capping pre post hospitalization waiting period copay cover",
+                        policy_id=selected_policy_id,
+                        top_k_initial=10,
+                        top_k_final=5
+                    )
+                    eli5_summary = eli5.summarize(policy_name=selected_policy_label, chunks=chunks)
+                    redis_mgr.set_policy_summary(selected_policy_id, eli5_summary)
+                    
+                    st.markdown(f"### 🎈 Plain-English Breakdown: {selected_policy_label}")
+                    st.info(eli5_summary)
 
     st.divider()
     st.subheader("💬 Interactive Policy Chat Assistant")
@@ -317,27 +324,33 @@ with tab2:
             if policy_a_id == policy_b_id:
                 st.error("Please select two distinct policies to compare.")
             else:
-                with st.spinner(f"Retrieving policy details & comparing {policy_a_name} vs {policy_b_name}..."):
-                    chunks_a = retriever.retrieve_and_rerank(
-                        query="room rent capping pre post hospitalization waiting period copay clause",
-                        policy_id=policy_a_id,
-                        top_k_final=5
-                    )
-                    chunks_b = retriever.retrieve_and_rerank(
-                        query="room rent capping pre post hospitalization waiting period copay clause",
-                        policy_id=policy_b_id,
-                        top_k_final=5
-                    )
+                cached_comparison = redis_mgr.get_policy_comparison(policy_a_id, policy_b_id)
+                if cached_comparison:
+                    st.markdown("### 📊 Policy Comparison Matrix (Served from Cache)")
+                    st.markdown(cached_comparison)
+                else:
+                    with st.spinner(f"Retrieving policy details & comparing {policy_a_name} vs {policy_b_name}..."):
+                        chunks_a = retriever.retrieve_and_rerank(
+                            query="room rent capping pre post hospitalization waiting period copay clause",
+                            policy_id=policy_a_id,
+                            top_k_final=5
+                        )
+                        chunks_b = retriever.retrieve_and_rerank(
+                            query="room rent capping pre post hospitalization waiting period copay clause",
+                            policy_id=policy_b_id,
+                            top_k_final=5
+                        )
 
-                    matrix_md = comparer.compare_policies(
-                        policy_a_name=policy_a_name,
-                        policy_a_chunks=chunks_a,
-                        policy_b_name=policy_b_name,
-                        policy_b_chunks=chunks_b
-                    )
+                        matrix_md = comparer.compare_policies(
+                            policy_a_name=policy_a_name,
+                            policy_a_chunks=chunks_a,
+                            policy_b_name=policy_b_name,
+                            policy_b_chunks=chunks_b
+                        )
+                        redis_mgr.set_policy_comparison(policy_a_id, policy_b_id, matrix_md)
 
-                    st.markdown("### 📊 Policy Comparison Matrix")
-                    st.markdown(matrix_md)
+                        st.markdown("### 📊 Policy Comparison Matrix")
+                        st.markdown(matrix_md)
 
 
 # ==========================================

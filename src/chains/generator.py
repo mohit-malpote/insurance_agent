@@ -7,6 +7,19 @@ from src.db.redis_client import RedisManager
 
 logger = logging.getLogger(__name__)
 
+def _extract_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        text_parts = []
+        for part in content:
+            if isinstance(part, dict) and "text" in part:
+                text_parts.append(part["text"])
+            elif isinstance(part, str):
+                text_parts.append(part)
+        return "".join(text_parts)
+    return str(content)
+
 class RAGGenerator:
     """
     RAG Generator Layer powered by Gemini 1.5 Flash.
@@ -20,7 +33,7 @@ class RAGGenerator:
         if self.api_key:
             try:
                 self.llm = ChatGoogleGenerativeAI(
-                    model="gemini-1.5-flash",
+                    model="gemini-3.5-flash-lite",
                     google_api_key=self.api_key,
                     temperature=0.2,
                     streaming=True,
@@ -67,7 +80,7 @@ class RAGGenerator:
         prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query)
 
         response_msg = self.llm.invoke(prompt_text)
-        response_text = response_msg.content
+        response_text = _extract_text(response_msg.content)
 
         # Save to Redis cache & history
         self.redis_manager.set_cached_response(query, response_text)
@@ -99,9 +112,10 @@ class RAGGenerator:
         full_response = ""
         try:
             for chunk in self.llm.stream(prompt_text):
-                token = chunk.content
-                full_response += token
-                yield token
+                token_str = _extract_text(chunk.content)
+                if token_str:
+                    full_response += token_str
+                    yield token_str
         except Exception as e:
             logger.error("Error streaming LLM response: %s", e)
             yield f"\n[Generation Error: {e}]"

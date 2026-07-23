@@ -102,6 +102,16 @@ if "username" not in st.session_state:
 if "user_profile" not in st.session_state:
     st.session_state["user_profile"] = None
 
+if "interested_policies" not in st.session_state:
+    st.session_state["interested_policies"] = []
+
+def add_interested_policy(policy_name: str):
+    if policy_name and policy_name != "All Policies":
+        if "interested_policies" not in st.session_state:
+            st.session_state["interested_policies"] = []
+        if policy_name not in st.session_state["interested_policies"]:
+            st.session_state["interested_policies"].append(policy_name)
+
 # --- CACHED COMPONENT INITIALIZATION ---
 @st.cache_resource
 def get_db_clients():
@@ -148,6 +158,8 @@ if not st.session_state["logged_in"]:
                         "pre_existing_conditions": user_info["pre_existing_conditions"]
                     }
                     st.session_state["chat_history"] = [] # Clear history on fresh login
+                    st.session_state["interested_policies"] = []
+                    redis_mgr.clear_session(st.session_state["session_id"])
                     st.success(f"Welcome back, {user_info['username']}!")
                     st.rerun()
                 else:
@@ -199,6 +211,8 @@ if not st.session_state["logged_in"]:
                             "pre_existing_conditions": user_info["pre_existing_conditions"]
                         }
                         st.session_state["chat_history"] = []
+                        st.session_state["interested_policies"] = []
+                        redis_mgr.clear_session(st.session_state["session_id"])
                         st.rerun()
                 else:
                     st.error("Username already exists. Please pick another one.")
@@ -228,6 +242,8 @@ with st.sidebar:
         st.session_state["username"] = None
         st.session_state["user_profile"] = None
         st.session_state["chat_history"] = []
+        st.session_state["interested_policies"] = []
+        redis_mgr.clear_session(st.session_state["session_id"])
         st.rerun()
         
     with st.expander("✏️ Edit Profile Context"):
@@ -349,6 +365,8 @@ with tab1:
             key="tab1_policy_select"
         )
         selected_policy_id = policy_options[selected_policy_label]
+        if selected_policy_label != "All Policies":
+            add_interested_policy(selected_policy_label)
 
     with col2:
         st.write("") # Spacer
@@ -396,15 +414,26 @@ with tab1:
         if not is_allowed:
             st.error(f" Rate limit exceeded ({count}/15 requests). Please wait {ttl} seconds before trying again.")
         else:
+            # Scan query for policy names
+            for pname in policy_options.keys():
+                if pname != "All Policies" and pname.lower() in user_query.lower():
+                    add_interested_policy(pname)
             # Display user message
             st.session_state["chat_history"].append({"role": "user", "content": user_query})
             with st.chat_message("user"):
                 st.markdown(user_query)
 
-            # Retrieve context chunks
+            # Condense query using conversational history stored in Redis
+            with st.spinner("Analyzing conversation context..."):
+                condensed_query = generator.condense_question(
+                    query=user_query,
+                    session_id=st.session_state["session_id"]
+                )
+
+            # Retrieve context chunks using the condensed query
             with st.spinner("Retrieving & re-ranking policy context..."):
                 retrieved_chunks = retriever.retrieve_and_rerank(
-                    query=user_query,
+                    query=condensed_query,
                     policy_id=selected_policy_id,
                     user_session_id=st.session_state["session_id"],
                     top_k_initial=10,
@@ -462,12 +491,14 @@ with tab2:
         with col_a:
             policy_a_name = st.selectbox("Select Policy A", options=policy_names_list, index=0)
             policy_a_id = next(p["policy_id"] for p in policies_list if p["policy_name"] == policy_a_name)
+            add_interested_policy(policy_a_name)
 
         with col_b:
             # Default to 2nd policy if available
             default_index = 1 if len(policy_names_list) > 1 else 0
             policy_b_name = st.selectbox("Select Policy B", options=policy_names_list, index=default_index)
             policy_b_id = next(p["policy_id"] for p in policies_list if p["policy_name"] == policy_b_name)
+            add_interested_policy(policy_b_name)
 
         if st.button("⚖️ Build Comparison Matrix", use_container_width=True):
             if policy_a_id == policy_b_id:
@@ -532,6 +563,10 @@ with tab3:
         help="The AI Recommender will weigh scores and benefits based on this priority."
     )
 
+    interested_list = st.session_state.get("interested_policies", [])
+    if interested_list:
+        st.info(f"ℹ️ **Policies you've shown interest in this session:** {', '.join(interested_list)}")
+
     if st.button("💡 Calculate Policy Suitability & Recommend", use_container_width=True):
         with st.spinner("Analyzing policy rules against customer profile..."):
             # Fetch context across all policies
@@ -542,13 +577,15 @@ with tab3:
                 top_k_final=6
             )
 
+            interested_policies_str = ", ".join(interested_list) if interested_list else "None"
             recommendation_res = recommender.recommend(
                 age=age,
                 family_members=family_members,
                 budget=budget,
                 pre_existing_conditions=pre_existing,
                 focus_goal=focus_goal,
-                policy_chunks=all_chunks
+                policy_chunks=all_chunks,
+                interested_policies=interested_policies_str
             )
 
             st.markdown("### 🌟 AI Policy Portfolio Recommendation")

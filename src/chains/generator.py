@@ -2,7 +2,7 @@ import os
 import logging
 from typing import List, Dict, Any, Generator, Optional
 from langchain_google_genai import ChatGoogleGenerativeAI
-from src.chains.prompts import SYSTEM_QA_PROMPT
+from src.chains.prompts import SYSTEM_QA_PROMPT, CONDENSE_QUESTION_PROMPT
 from src.db.redis_client import RedisManager
 
 logger = logging.getLogger(__name__)
@@ -19,6 +19,16 @@ def _extract_text(content) -> str:
                 text_parts.append(part)
         return "".join(text_parts)
     return str(content)
+
+def format_messages(messages: List[Any]) -> str:
+    if not messages:
+        return "No previous conversation history."
+    formatted = []
+    for msg in messages:
+        msg_type = getattr(msg, "type", "human")
+        role = "User" if msg_type == "human" else "Assistant"
+        formatted.append(f"{role}: {msg.content}")
+    return "\n".join(formatted)
 
 class RAGGenerator:
     """
@@ -41,6 +51,29 @@ class RAGGenerator:
                 )
             except Exception as e:
                 logger.error("Failed to initialize ChatGoogleGenerativeAI: %s", e)
+
+    def condense_question(self, query: str, session_id: str) -> str:
+        """Uses conversation history to rewrite the question into a standalone query."""
+        if not self.llm:
+            return query
+
+        chat_history_msgs = self.redis_manager.get_chat_history(session_id)
+        if not chat_history_msgs:
+            return query
+
+        history_str = format_messages(chat_history_msgs)
+        prompt_text = CONDENSE_QUESTION_PROMPT.format(chat_history=history_str, question=query)
+
+        try:
+            response_msg = self.llm.invoke(prompt_text)
+            condensed = _extract_text(response_msg.content).strip()
+            if "STANDALONE QUESTION:" in condensed:
+                condensed = condensed.split("STANDALONE QUESTION:")[-1].strip()
+            logger.info("Original query: '%s' -> Condensed: '%s'", query, condensed)
+            return condensed if condensed else query
+        except Exception as e:
+            logger.error("Failed to condense query: %s. Using original query.", e)
+            return query
 
     @staticmethod
     def format_context_chunks(chunks: List[Dict[str, Any]]) -> str:
@@ -79,7 +112,14 @@ class RAGGenerator:
             raise RuntimeError("Gemini LLM is not initialized. Check GEMINI_API_KEY.")
 
         context_str = self.format_context_chunks(chunks)
-        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query, user_profile=user_profile)
+        chat_history_msgs = self.redis_manager.get_chat_history(session_id)
+        history_str = format_messages(chat_history_msgs)
+        prompt_text = SYSTEM_QA_PROMPT.format(
+            context=context_str,
+            chat_history=history_str,
+            question=query,
+            user_profile=user_profile
+        )
 
         response_msg = self.llm.invoke(prompt_text)
         response_text = _extract_text(response_msg.content)
@@ -111,7 +151,14 @@ class RAGGenerator:
             return
 
         context_str = self.format_context_chunks(chunks)
-        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query, user_profile=user_profile)
+        chat_history_msgs = self.redis_manager.get_chat_history(session_id)
+        history_str = format_messages(chat_history_msgs)
+        prompt_text = SYSTEM_QA_PROMPT.format(
+            context=context_str,
+            chat_history=history_str,
+            question=query,
+            user_profile=user_profile
+        )
 
         full_response = ""
         try:

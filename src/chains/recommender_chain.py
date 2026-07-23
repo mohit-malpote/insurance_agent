@@ -45,7 +45,8 @@ class PolicyRecommenderChain:
         budget: float,
         pre_existing_conditions: str,
         focus_goal: str,
-        policy_chunks: List[Dict[str, Any]]
+        policy_chunks: List[Dict[str, Any]],
+        interested_policies: str = "None"
     ) -> str:
         """Generates AI demographic recommendation and compatibility scoring."""
         if not self.llm:
@@ -58,6 +59,7 @@ class PolicyRecommenderChain:
             budget=f"{budget:,.2f}",
             pre_existing_conditions=pre_existing_conditions or "None",
             focus_goal=focus_goal,
+            interested_policies=interested_policies or "None",
             context=context_str
         )
 

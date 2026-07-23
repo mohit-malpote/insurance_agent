@@ -1,0 +1,38 @@
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: insurance_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: insurance_copilot_app
+    restart: always
+    ports:
+      - "8501:8501"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - NEON_DATABASE_URL=${NEON_DATABASE_URL}
+      - REDIS_URL=redis://redis:6379/0
+      - LANGCHAIN_TRACING_V2=${LANGCHAIN_TRACING_V2:-true}
+      - LANGCHAIN_ENDPOINT=${LANGCHAIN_ENDPOINT:-https://api.smith.langchain.com}
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
+      - LANGCHAIN_PROJECT=${LANGCHAIN_PROJECT:-insurance-copilot-rag}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis_data:

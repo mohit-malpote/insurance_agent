@@ -1,0 +1,17 @@
+# BAJAJ ALLIANZ HEALTH GUARD POLICY
+
+## Clause 1: Room Rent Capping
+Single private room capping for Gold plan. Shared room for Silver plan.
+
+## Clause 2: Pre and Post Hospitalization
+Pre-hospitalization: 60 days.
+Post-hospitalization: 90 days.
+
+## Clause 3: Pre-Existing Disease (PED) Waiting Period
+36 months waiting period.
+
+## Clause 4: Co-Payment Clause
+20% co-payment if treatment is taken in non-network hospital or entry age > 60 years.
+
+## Clause 5: Preventive Health Checkup
+Free annual health checkup for all insured members after each claim-free year.

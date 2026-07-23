@@ -1,0 +1,54 @@
+import os
+import logging
+from typing import List, Dict, Any, Optional
+from langchain_google_genai import ChatGoogleGenerativeAI
+from src.chains.prompts import SYSTEM_RECOMMENDER_PROMPT
+from src.chains.generator import RAGGenerator
+
+logger = logging.getLogger(__name__)
+
+class PolicyRecommenderChain:
+    """
+    Calculates policy compatibility score (%) based on user demographic profile and retrieved policy terms.
+    """
+    def __init__(self, api_key: Optional[str] = None):
+        self.api_key = api_key or os.getenv("GEMINI_API_KEY")
+        self.llm = None
+        if self.api_key:
+            try:
+                self.llm = ChatGoogleGenerativeAI(
+                    model="gemini-1.5-flash",
+                    google_api_key=self.api_key,
+                    temperature=0.3,
+                    max_output_tokens=350
+                )
+            except Exception as e:
+                logger.error("Failed to initialize Gemini LLM for PolicyRecommenderChain: %s", e)
+
+    def recommend(
+        self,
+        age: int,
+        family_members: int,
+        budget: float,
+        pre_existing_conditions: str,
+        policy_chunks: List[Dict[str, Any]]
+    ) -> str:
+        """Generates AI demographic recommendation and compatibility scoring."""
+        if not self.llm:
+            return "Error: Gemini API key is missing or model not initialized."
+
+        context_str = RAGGenerator.format_context_chunks(policy_chunks)
+        prompt = SYSTEM_RECOMMENDER_PROMPT.format(
+            age=age,
+            family_members=family_members,
+            budget=f"{budget:,.2f}",
+            pre_existing_conditions=pre_existing_conditions or "None",
+            context=context_str
+        )
+
+        try:
+            response = self.llm.invoke(prompt)
+            return response.content
+        except Exception as e:
+            logger.error("Error generating policy recommendation: %s", e)
+            return f"Failed to generate policy recommendation due to error: {e}"

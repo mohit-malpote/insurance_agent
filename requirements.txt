@@ -1,0 +1,14 @@
+streamlit>=1.32.0
+langchain>=0.1.15
+langchain-google-genai>=1.0.1
+langchain-community>=0.0.30
+langchain-postgres>=0.0.2
+langsmith>=0.1.30
+redis>=5.0.3
+psycopg2-binary>=2.9.9
+pgvector>=0.2.5
+datasets>=2.18.0
+pypdf>=4.1.0
+python-dotenv>=1.0.1
+pandas>=2.2.0
+reportlab>=4.1.0

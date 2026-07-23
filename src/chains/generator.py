@@ -1,0 +1,112 @@
+import os
+import logging
+from typing import List, Dict, Any, Generator, Optional
+from langchain_google_genai import ChatGoogleGenerativeAI
+from src.chains.prompts import SYSTEM_QA_PROMPT
+from src.db.redis_client import RedisManager
+
+logger = logging.getLogger(__name__)
+
+class RAGGenerator:
+    """
+    RAG Generator Layer powered by Gemini 1.5 Flash.
+    Formats retrieved context chunks, executes LLM generation, streams response tokens, and handles caching.
+    """
+    def __init__(self, api_key: Optional[str] = None, redis_manager: Optional[RedisManager] = None):
+        self.api_key = api_key or os.getenv("GEMINI_API_KEY")
+        self.redis_manager = redis_manager or RedisManager()
+        
+        self.llm = None
+        if self.api_key:
+            try:
+                self.llm = ChatGoogleGenerativeAI(
+                    model="gemini-1.5-flash",
+                    google_api_key=self.api_key,
+                    temperature=0.2,
+                    streaming=True,
+                    max_output_tokens=300
+                )
+            except Exception as e:
+                logger.error("Failed to initialize ChatGoogleGenerativeAI: %s", e)
+
+    @staticmethod
+    def format_context_chunks(chunks: List[Dict[str, Any]]) -> str:
+        """Formats retrieved chunks into clean grounded context string with page citations."""
+        if not chunks:
+            return "No relevant policy documents found."
+
+        formatted_pieces = []
+        for idx, chunk in enumerate(chunks, 1):
+            meta = chunk.get("metadata", {})
+            policy_name = chunk.get("policy_name") or meta.get("policy_name", "Unknown Policy")
+            page = meta.get("page", 1)
+            content = chunk.get("content", "").strip()
+
+            piece = f"--- Chunk {idx} [Policy: {policy_name}, Page {page}] ---\n{content}"
+            formatted_pieces.append(piece)
+
+        return "\n\n".join(formatted_pieces)
+
+    def generate_response(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        session_id: str = "default_session"
+    ) -> str:
+        """Generates complete RAG response synchronously with caching."""
+        # Check cache
+        cached = self.redis_manager.get_cached_response(query)
+        if cached:
+            logger.info("Serving response from Redis cache.")
+            return cached
+
+        if not self.llm:
+            raise RuntimeError("Gemini LLM is not initialized. Check GEMINI_API_KEY.")
+
+        context_str = self.format_context_chunks(chunks)
+        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query)
+
+        response_msg = self.llm.invoke(prompt_text)
+        response_text = response_msg.content
+
+        # Save to Redis cache & history
+        self.redis_manager.set_cached_response(query, response_text)
+        self.redis_manager.add_user_message(session_id, query)
+        self.redis_manager.add_ai_message(session_id, response_text)
+
+        return response_text
+
+    def stream_response(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        session_id: str = "default_session"
+    ) -> Generator[str, None, None]:
+        """Streams response tokens for Streamlit UI real-time rendering."""
+        # Check cache
+        cached = self.redis_manager.get_cached_response(query)
+        if cached:
+            yield cached
+            return
+
+        if not self.llm:
+            yield "Error: Gemini LLM is not initialized. Please configure GEMINI_API_KEY."
+            return
+
+        context_str = self.format_context_chunks(chunks)
+        prompt_text = SYSTEM_QA_PROMPT.format(context=context_str, question=query)
+
+        full_response = ""
+        try:
+            for chunk in self.llm.stream(prompt_text):
+                token = chunk.content
+                full_response += token
+                yield token
+        except Exception as e:
+            logger.error("Error streaming LLM response: %s", e)
+            yield f"\n[Generation Error: {e}]"
+
+        if full_response:
+            self.redis_manager.set_cached_response(query, full_response)
+            self.redis_manager.add_user_message(session_id, query)
+            self.redis_manager.add_ai_message(session_id, full_response)

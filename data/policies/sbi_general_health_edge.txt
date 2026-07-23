@@ -1,0 +1,17 @@
+# SBI GENERAL HEALTH EDGE POLICY
+
+## Clause 1: Room Rent Capping
+Room rent capped at 1% of Sum Insured per day for normal rooms, 2% for ICU.
+
+## Clause 2: Pre and Post Hospitalization
+Pre-hospitalization: 30 days.
+Post-hospitalization: 60 days.
+
+## Clause 3: Pre-Existing Disease (PED) Waiting Period
+48 months (4 years) waiting period for pre-existing illnesses.
+
+## Clause 4: Co-Payment Clause
+10% co-payment compulsory across all age tiers.
+
+## Clause 5: Affordable Budget Plan
+Affordable premium structure designed for tier-2 and tier-3 city coverage with wide network hospital coverage.

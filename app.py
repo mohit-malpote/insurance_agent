@@ -105,11 +105,34 @@ if "user_profile" not in st.session_state:
 if "interested_policies" not in st.session_state:
     st.session_state["interested_policies"] = []
 
+if "preview_policy_id" not in st.session_state:
+    st.session_state["preview_policy_id"] = None
+if "preview_policy_name" not in st.session_state:
+    st.session_state["preview_policy_name"] = None
+if "preview_eli5_summary" not in st.session_state:
+    st.session_state["preview_eli5_summary"] = None
+if "preview_query_answer" not in st.session_state:
+    st.session_state["preview_query_answer"] = None
+if "preview_query" not in st.session_state:
+    st.session_state["preview_query"] = None
+
+if "show_chatbot" not in st.session_state:
+    st.session_state["show_chatbot"] = False
+
 def add_interested_policy(policy_name: str):
     if policy_name and policy_name != "All Policies":
         if "interested_policies" not in st.session_state:
             st.session_state["interested_policies"] = []
         if policy_name not in st.session_state["interested_policies"]:
+            st.session_state["interested_policies"].append(policy_name)
+
+def toggle_interested_policy(policy_name: str):
+    if policy_name and policy_name != "All Policies":
+        if "interested_policies" not in st.session_state:
+            st.session_state["interested_policies"] = []
+        if policy_name in st.session_state["interested_policies"]:
+            st.session_state["interested_policies"].remove(policy_name)
+        else:
             st.session_state["interested_policies"].append(policy_name)
 
 # --- CACHED COMPONENT INITIALIZATION ---
@@ -218,7 +241,7 @@ if not st.session_state["logged_in"]:
                     st.error("Username already exists. Please pick another one.")
     st.stop()
 
-# --- SIDEBAR & SYSTEM STATUS ---
+# --- SIDEBAR ---
 with st.sidebar:
     st.image("https://img.icons8.com/isometric/100/shield.png", width=64)
     st.title("System Control Panel")
@@ -243,6 +266,11 @@ with st.sidebar:
         st.session_state["user_profile"] = None
         st.session_state["chat_history"] = []
         st.session_state["interested_policies"] = []
+        st.session_state["preview_policy_id"] = None
+        st.session_state["preview_policy_name"] = None
+        st.session_state["preview_eli5_summary"] = None
+        st.session_state["preview_query_answer"] = None
+        st.session_state["preview_query"] = None
         redis_mgr.clear_session(st.session_state["session_id"])
         st.rerun()
         
@@ -271,209 +299,393 @@ with st.sidebar:
                 st.rerun()
             else:
                 st.error("Failed to update profile.")
+
+# --- FETCH POLICIES LIST ---
+try:
+    policies_list = neon_cli.get_all_policies()
+except Exception as e:
+    policies_list = []
+    logger.error("Failed to fetch policies: %s", e)
+
+# Separate preloaded vs custom policies
+preloaded_policies = [p for p in policies_list if p.get("is_preloaded") is True]
+custom_policies = [p for p in policies_list if p.get("is_preloaded") is False]
+
+# Premium Calculation Formula
+def calculate_premium(age: int, cover_in_lakhs: float, cover_till: int, base_rate: float, yearly: bool) -> float:
+    age_factor = (age / 30.0)
+    cover_factor = (cover_in_lakhs / 10.0)
+    till_factor = (cover_till / 65.0)
     
-    st.divider()
-    st.subheader("System Infrastructure Status")
-
-    # Redis Connection Status
-    redis_available = redis_mgr.is_available
-    if redis_available:
-        st.markdown('Redis Cache & Memory: <span class="status-badge badge-success">ONLINE</span>', unsafe_allow_html=True)
-    else:
-        st.markdown('Redis Cache & Memory: <span class="status-badge badge-warning">IN-MEMORY FALLBACK</span>', unsafe_allow_html=True)
-
-    # Neon DB Connection Status
-    try:
-        policies_list = neon_cli.get_all_policies()
-        st.markdown('Neon Vector DB: <span class="status-badge badge-success">CONNECTED</span>', unsafe_allow_html=True)
-    except Exception as e:
-        policies_list = []
-        st.markdown('Neon Vector DB: <span class="status-badge badge-error">DISCONNECTED</span>', unsafe_allow_html=True)
-        st.caption(f"DB Error: {e}")
-
-    # Gemini API Key Status
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    if gemini_key:
-        st.markdown('Gemini 1.5 Flash API: <span class="status-badge badge-success">ACTIVE</span>', unsafe_allow_html=True)
-    else:
-        st.markdown('Gemini 1.5 Flash API: <span class="status-badge badge-error">MISSING KEY</span>', unsafe_allow_html=True)
-
-    st.divider()
-    st.subheader(" Upload Custom Policy PDF")
-    uploaded_file = st.file_uploader("Upload Policy Document (PDF)", type=["pdf"])
+    monthly = base_rate * age_factor * cover_factor * till_factor
+    monthly = max(monthly, 150.0)
     
-    if uploaded_file is not None:
-        if st.button("Process & Ingest Policy"):
-            with st.spinner("Processing & Ingesting PDF into Neon pgvector..."):
-                try:
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                        tmp_file.write(uploaded_file.getvalue())
-                        tmp_path = tmp_file.name
+    if yearly:
+        return round(monthly * 12.0 * 0.95, 2)
+    return round(monthly, 2)
 
-                    loader = DocumentLoader(
-                        file_path=tmp_path,
-                        policy_name=uploaded_file.name.replace(".pdf", "")
-                    )
-                    docs = loader.load()
-                    chunker = DocumentChunker(chunk_size=600, chunk_overlap=100)
-                    chunks = chunker.split_documents(docs)
+# Standard Health Policies Metadata Mapping
+POLICY_METRICS = {
+    "star_health_comprehensive": {
+        "brand": "Star Health",
+        "base_rate": 280.0,
+        "csr": 99.0,
+        "emoji": "⭐",
+        "highlights": ["Automatic restoration", "No room rent capping", "Deluxe rooms excluded"]
+    },
+    "hdfc_ergo_optima_secure": {
+        "brand": "HDFC ERGO",
+        "base_rate": 360.0,
+        "csr": 99.2,
+        "emoji": "🏦",
+        "highlights": ["2X Secure Benefit", "Protect Benefit", "Zero co-pay"]
+    },
+    "niva_bupa_reassure_2_0": {
+        "brand": "Niva Bupa",
+        "base_rate": 310.0,
+        "csr": 98.8,
+        "emoji": "🟢",
+        "highlights": ["ReAssure Forever Benefit", "Lock-in age premium", "Smart Cut rider"]
+    },
+    "care_health_supreme": {
+        "brand": "Care Health",
+        "base_rate": 260.0,
+        "csr": 97.9,
+        "emoji": "🩹",
+        "highlights": ["Cumulative Bonus", "No room capping >= 10L", "Wellness discounts"]
+    },
+    "aditya_birla_activ_health": {
+        "brand": "Aditya Birla",
+        "base_rate": 330.0,
+        "csr": 98.2,
+        "emoji": "☀️",
+        "highlights": ["Earn 100% HealthReturns", "Chronic care management", "No room rent capping"]
+    },
+    "icici_lombard_complete_health": {
+        "brand": "ICICI Lombard",
+        "base_rate": 350.0,
+        "csr": 99.1,
+        "emoji": "💠",
+        "highlights": ["Reset Benefit 100%", "Donor cover included", "No room category capping"]
+    },
+    "bajaj_allianz_health_guard": {
+        "brand": "Bajaj Allianz",
+        "base_rate": 290.0,
+        "csr": 98.5,
+        "emoji": "🛡️",
+        "highlights": ["Preventive health checkup", "Co-pay only > 60 Yrs", "Gold plan features"]
+    },
+    "manipalcigna_prohealth": {
+        "brand": "ManipalCigna",
+        "base_rate": 320.0,
+        "csr": 97.5,
+        "emoji": "🌿",
+        "highlights": ["Worldwide emergency cover", "Zero co-pay up to 65", "No capping single room"]
+    },
+    "tata_aig_medicare_premier": {
+        "brand": "Tata AIG",
+        "base_rate": 370.0,
+        "csr": 99.0,
+        "emoji": "👔",
+        "highlights": ["High-end OPD cover", "Maternity benefit included", "All room categories"]
+    },
+    "sbi_general_health_edge": {
+        "brand": "SBI General",
+        "base_rate": 240.0,
+        "csr": 96.8,
+        "emoji": "🦁",
+        "highlights": ["Affordable budget plan", "Wide network hospital coverage", "10% co-payment"]
+    }
+}
 
-                    inserted = neon_cli.insert_documents(
-                        docs=chunks,
-                        policy_id=loader.policy_id,
-                        policy_name=loader.policy_name,
-                        is_preloaded=False,
-                        user_session_id=st.session_state["session_id"]
-                    )
-                    st.success(f"Successfully ingested '{loader.policy_name}' ({inserted} chunks)!")
-                    st.rerun()
-                except Exception as ex:
-                    st.error(f"Failed to ingest policy: {ex}")
+# --- PAGE HEADER (Title + PDF Upload in top right) ---
+header_left, header_right = st.columns([4.5, 2.5])
+with header_left:
+    st.markdown("""
+    <div style="margin-bottom: 1.5rem;">
+        <h1 style="font-weight: 800; margin: 0; font-size: 2.1rem; color: #0F172A;">🛡️ Enterprise Insurance Copilot</h1>
+        <p style="color: #64748B; font-size: 1.05rem; margin-top: 0.2rem; margin-bottom: 0;">Compare policies, get instant plain-English explanations, and calculate suitability.</p>
+    </div>
+    """, unsafe_allow_html=True)
+with header_right:
+    with st.expander("📤 Ingest Custom Policy PDF", expanded=False):
+        uploaded_file = st.file_uploader("Select PDF file", type=["pdf"], key="header_uploader", label_visibility="collapsed")
+        if uploaded_file is not None:
+            if st.button("Process & Ingest", key="header_upload_btn", use_container_width=True):
+                with st.spinner("Processing & Ingesting PDF..."):
+                    try:
+                        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+                            tmp_file.write(uploaded_file.getvalue())
+                            tmp_path = tmp_file.name
 
-# --- MAIN HEADER ---
-st.markdown("""
-<div class="main-header">
-    <h1>🛡️ Enterprise Insurance Copilot & AI Recommender</h1>
-    <p>Powered by Neon pgvector, Gemini 1.5 Flash, Hybrid Search + BGE Cross-Encoder Reranking & Redis</p>
-</div>
-""", unsafe_allow_html=True)
+                        loader = DocumentLoader(
+                            file_path=tmp_path,
+                            policy_name=uploaded_file.name.replace(".pdf", "")
+                        )
+                        docs = loader.load()
+                        chunker = DocumentChunker(chunk_size=600, chunk_overlap=100)
+                        chunks = chunker.split_documents(docs)
 
-# Build list of available policies for selectors
-policy_options = {"All Policies": None}
-for p in policies_list:
-    policy_options[p["policy_name"]] = p["policy_id"]
+                        inserted = neon_cli.insert_documents(
+                            docs=chunks,
+                            policy_id=loader.policy_id,
+                            policy_name=loader.policy_name,
+                            is_preloaded=False,
+                            user_session_id=st.session_state["session_id"]
+                        )
+                        st.success(f"Successfully ingested '{loader.policy_name}' ({inserted} chunks)!")
+                        st.rerun()
+                    except Exception as ex:
+                        st.error(f"Failed to ingest policy: {ex}")
 
-# --- NAVIGATION TABS ---
+# Navigation Tabs
 tab1, tab2, tab3 = st.tabs([
-    "📚 Tab 1: Policy QA & ELI5 Explainer",
-    "⚖️ Tab 2: Dual-Policy Comparison Engine",
-    "💡 Tab 3: AI Policy Recommender"
+    "🔍 Policy Catalog & Preview",
+    "⚖️ Dual-Policy Comparison Engine",
+    "💡 AI Policy Recommender"
 ])
 
 # ==========================================
-# TAB 1: POLICY QA & ELI5 EXPLAINER
+# TAB 1: POLICY CATALOG & PREVIEW
 # ==========================================
 with tab1:
-    st.header("Policy QA & Plain-English Explainer")
-    st.caption("Ask specific policy questions with grounded citations or generate an ELI5 summary breakdown.")
+    # My Policies Folder Expander
+    with st.expander("📁 My Uploaded Policies Folder", expanded=False):
+        if not custom_policies:
+            st.info("No custom policies uploaded yet. Use the upload tool in the top right to import custom policy documents.")
+        else:
+            for cp in custom_policies:
+                cp_col1, cp_col2 = st.columns([5, 2])
+                with cp_col1:
+                    st.markdown(f"📄 **{cp['policy_name']}** (Custom Upload)")
+                with cp_col2:
+                    if st.button("👁️ Preview Custom", key=f"preview_custom_{cp['policy_id']}", use_container_width=True):
+                        st.session_state["preview_policy_id"] = cp["policy_id"]
+                        st.session_state["preview_policy_name"] = cp["policy_name"]
+                        st.session_state["preview_eli5_summary"] = None
+                        st.session_state["preview_query_answer"] = None
+                        st.session_state["preview_query"] = None
+                        st.rerun()
 
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        selected_policy_label = st.selectbox(
-            "Filter Context by Policy",
-            options=list(policy_options.keys()),
-            key="tab1_policy_select"
+    # Policy Preview Overlay Section
+    if st.session_state.get("preview_policy_id"):
+        preview_id = st.session_state["preview_policy_id"]
+        preview_name = st.session_state["preview_policy_name"]
+        
+        st.markdown(f"### 📄 Policy Preview: {preview_name}")
+        
+        with st.spinner("Loading policy document content..."):
+            policy_text = neon_cli.get_policy_content(preview_id)
+        
+        import html
+        escaped_policy_text = html.escape(policy_text)
+        
+        # Highly visible scrollable preformatted text block with bold color styling
+        st.markdown(f"""
+        <div style="background-color: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1.2rem; max-height: 250px; overflow-y: auto; color: #0F172A; font-family: monospace; font-size: 0.95rem; line-height: 1.6; white-space: pre-wrap; margin-bottom: 1.2rem; border-left: 5px solid #2563EB; font-weight: 500;">
+{escaped_policy_text}
+        </div>
+        """, unsafe_allow_html=True)
+        
+        p_col1, p_col2, p_col3 = st.columns([2, 4, 1.2])
+        with p_col1:
+            if st.button("✨ Explain Policy (ELI5)", key="preview_eli5_btn", use_container_width=True):
+                with st.spinner("Generating ELI5 summary..."):
+                    cached_sum = redis_mgr.get_policy_summary(preview_id)
+                    if cached_sum:
+                        st.session_state["preview_eli5_summary"] = cached_sum
+                    else:
+                        chunks = retriever.retrieve_and_rerank(
+                            query="room rent capping pre post hospitalization waiting period copay cover",
+                            policy_id=preview_id,
+                            top_k_initial=10,
+                            top_k_final=5
+                        )
+                        summary = eli5.summarize(policy_name=preview_name, chunks=chunks)
+                        redis_mgr.set_policy_summary(preview_id, summary)
+                        st.session_state["preview_eli5_summary"] = summary
+                st.rerun()
+        with p_col2:
+            preview_q = st.text_input("Ask a question about this policy specifically...", key="preview_query_input", placeholder="e.g. Is there any copay?")
+            if st.button("🔍 Submit Policy Query", key="preview_query_btn", use_container_width=True):
+                if preview_q:
+                    with st.spinner("Analyzing policy context..."):
+                        p_chunks = retriever.retrieve_and_rerank(
+                            query=preview_q,
+                            policy_id=preview_id,
+                            user_session_id=st.session_state["session_id"],
+                            top_k_initial=10,
+                            top_k_final=3
+                        )
+                        user_profile_str = "None"
+                        if st.session_state.get("user_profile"):
+                            p = st.session_state["user_profile"]
+                            user_profile_str = f"- Age: {p['age']}\n- Family Members to Cover: {p['family_members']}\n- Annual Budget: INR {p['budget']:,}\n- Pre-Existing Health Conditions: {p['pre_existing_conditions']}"
+                        
+                        ans = generator.generate_response(
+                            query=preview_q,
+                            chunks=p_chunks,
+                            session_id=st.session_state["session_id"],
+                            user_profile=user_profile_str
+                        )
+                        st.session_state["preview_query_answer"] = ans
+                        st.session_state["preview_query"] = preview_q
+                    st.rerun()
+        with p_col3:
+            if st.button("❌ Close Preview", key="close_preview_btn", use_container_width=True):
+                st.session_state["preview_policy_id"] = None
+                st.session_state["preview_policy_name"] = None
+                st.session_state["preview_eli5_summary"] = None
+                st.session_state["preview_query_answer"] = None
+                st.session_state["preview_query"] = None
+                st.rerun()
+        
+        # Display outputs
+        if st.session_state.get("preview_eli5_summary"):
+            st.info(f"**Plain-English ELI5 Summary:**\n\n{st.session_state['preview_eli5_summary']}")
+        if st.session_state.get("preview_query_answer"):
+            st.success(f"**Q: {st.session_state.get('preview_query')}**\n\n{st.session_state['preview_query_answer']}")
+        
+        st.divider()
+
+    # Catalog Sorting & Filtering row
+    st.subheader("🔎 Filter & Sort Catalog")
+    filt_col1, filt_col2, filt_col3, filt_col4 = st.columns([1.5, 1.2, 1.2, 2.1])
+    with filt_col1:
+        sort_by = st.selectbox(
+            "Sort By",
+            options=[
+                "Premium: Low to High",
+                "Premium: High to Low",
+                "Claim Settled %: High to Low",
+                "Policy Name"
+            ],
+            key="catalog_sort_select"
         )
-        selected_policy_id = policy_options[selected_policy_label]
-        if selected_policy_label != "All Policies":
-            add_interested_policy(selected_policy_label)
+    with filt_col2:
+        life_cover_opt = ["5 Lakhs", "10 Lakhs", "25 Lakhs", "50 Lakhs", "1 Crore"]
+        life_cover = st.selectbox(
+            "Life Cover",
+            options=life_cover_opt,
+            index=2, # Default 25 Lakhs
+            key="catalog_cover_select"
+        )
+    with filt_col3:
+        cover_till_opt = ["60 Yrs", "65 Yrs", "75 Yrs", "85 Yrs"]
+        cover_till = st.selectbox(
+            "Cover Till Age",
+            options=cover_till_opt,
+            index=0, # Default 60 Yrs
+            key="catalog_till_select"
+        )
+    with filt_col4:
+        premium_mode = st.radio(
+            "Premium Frequency",
+            options=["Monthly", "Yearly (Save 5%)"],
+            index=0,
+            horizontal=True,
+            key="catalog_premium_mode"
+        )
 
-    with col2:
-        st.write("") # Spacer
-        st.write("")
-        generate_eli5_btn = st.button("✨ Explain Policy (ELI5)", use_container_width=True)
+    # Parse filter details
+    cover_map = {"5 Lakhs": 5.0, "10 Lakhs": 10.0, "25 Lakhs": 25.0, "50 Lakhs": 50.0, "1 Crore": 100.0}
+    life_cover_val = cover_map.get(life_cover, 25.0)
+    till_map = {"60 Yrs": 60, "65 Yrs": 65, "75 Yrs": 75, "85 Yrs": 85}
+    cover_till_val = till_map.get(cover_till, 60)
+    yearly = (premium_mode != "Monthly")
+    user_age = int(profile.get("age", 35))
 
-    # Handle ELI5 Breakdown Generation
-    if generate_eli5_btn:
-        if not selected_policy_id:
-            st.warning("Please select a specific policy from the dropdown to generate an ELI5 summary.")
-        else:
-            cached_summary = redis_mgr.get_policy_summary(selected_policy_id)
-            if cached_summary:
-                st.markdown(f"### 🎈 Plain-English Breakdown: {selected_policy_label} (Served from Cache)")
-                st.info(cached_summary)
-            else:
-                with st.spinner(f"Generating plain-English breakdown for '{selected_policy_label}'..."):
-                    # Retrieve policy chunks
-                    chunks = retriever.retrieve_and_rerank(
-                        query="room rent capping pre post hospitalization waiting period copay cover",
-                        policy_id=selected_policy_id,
-                        top_k_initial=10,
-                        top_k_final=5
-                    )
-                    eli5_summary = eli5.summarize(policy_name=selected_policy_label, chunks=chunks)
-                    redis_mgr.set_policy_summary(selected_policy_id, eli5_summary)
-                    
-                    st.markdown(f"### 🎈 Plain-English Breakdown: {selected_policy_label}")
-                    st.info(eli5_summary)
+    # Build list of preloaded policy cards
+    catalog_data = []
+    for p in preloaded_policies:
+        metrics = POLICY_METRICS.get(p["policy_id"], {
+            "brand": "Standard Policy",
+            "base_rate": 300.0,
+            "csr": 95.0,
+            "emoji": "🛡️",
+            "highlights": ["Comprehensive cover"]
+        })
+        premium = calculate_premium(user_age, life_cover_val, cover_till_val, metrics["base_rate"], yearly)
+        catalog_data.append({
+            "policy_id": p["policy_id"],
+            "policy_name": p["policy_name"],
+            "brand": metrics["brand"],
+            "csr": metrics["csr"],
+            "emoji": metrics["emoji"],
+            "highlights": metrics["highlights"],
+            "premium": premium
+        })
 
-    st.divider()
-    st.subheader("💬 Interactive Policy Chat Assistant")
+    # Apply sorting
+    if sort_by == "Premium: Low to High":
+        catalog_data.sort(key=lambda x: x["premium"])
+    elif sort_by == "Premium: High to Low":
+        catalog_data.sort(key=lambda x: x["premium"], reverse=True)
+    elif sort_by == "Claim Settled %: High to Low":
+        catalog_data.sort(key=lambda x: x["csr"], reverse=True)
+    elif sort_by == "Policy Name":
+        catalog_data.sort(key=lambda x: x["policy_name"])
 
-    # Render Chat History
-    for msg in st.session_state["chat_history"]:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-
-    # Chat Input
-    user_query = st.chat_input("Ask a question (e.g., What is the room rent capping under Star Health policy?)")
-
-    if user_query:
-        # Check Rate Limit (15 requests / minute)
-        is_allowed, count, ttl = redis_mgr.check_rate_limit(st.session_state["session_id"], limit=15, window=60)
-        if not is_allowed:
-            st.error(f" Rate limit exceeded ({count}/15 requests). Please wait {ttl} seconds before trying again.")
-        else:
-            # Scan query for policy names
-            for pname in policy_options.keys():
-                if pname != "All Policies" and pname.lower() in user_query.lower():
-                    add_interested_policy(pname)
-            # Display user message
-            st.session_state["chat_history"].append({"role": "user", "content": user_query})
-            with st.chat_message("user"):
-                st.markdown(user_query)
-
-            # Condense query using conversational history stored in Redis
-            with st.spinner("Analyzing conversation context..."):
-                condensed_query = generator.condense_question(
-                    query=user_query,
-                    session_id=st.session_state["session_id"]
-                )
-
-            # Retrieve context chunks using the condensed query
-            with st.spinner("Retrieving & re-ranking policy context..."):
-                retrieved_chunks = retriever.retrieve_and_rerank(
-                    query=condensed_query,
-                    policy_id=selected_policy_id,
-                    user_session_id=st.session_state["session_id"],
-                    top_k_initial=10,
-                    top_k_final=3
-                )
-
-            # Display assistant streaming response
-            with st.chat_message("assistant"):
-                response_placeholder = st.empty()
-                full_text = ""
+    # Render Policy Cards
+    st.markdown("<div style='margin-top: 1rem;'></div>", unsafe_allow_html=True)
+    for item in catalog_data:
+        p_id = item["policy_id"]
+        p_name = item["policy_name"]
+        p_brand = item["brand"]
+        p_csr = item["csr"]
+        p_emoji = item["emoji"]
+        p_highlights = item["highlights"]
+        p_premium = item["premium"]
+        
+        is_shortlisted = p_name in st.session_state.get("interested_policies", [])
+        heart_emoji = "❤️" if is_shortlisted else "🤍"
+        
+        with st.container(border=True):
+            card_left, card_mid, card_right = st.columns([1.5, 4.5, 2.5])
+            
+            with card_left:
+                st.markdown(f"<div style='font-size: 2.8rem; text-align: center; margin-top: 5px;'>{p_emoji}</div>", unsafe_allow_html=True)
+                st.markdown(f"<div style='text-align: center; font-weight: 700; color: #1E293B; font-size: 1.05rem;'>{p_brand}</div>", unsafe_allow_html=True)
+                st.markdown(f"<div style='text-align: center; font-size: 0.8rem; color: #94A3B8;'>Lowest Price Guarantee</div>", unsafe_allow_html=True)
                 
-                user_profile_str = "None"
-                if st.session_state.get("user_profile"):
-                    p = st.session_state["user_profile"]
-                    user_profile_str = f"- Age: {p['age']}\n- Family Members to Cover: {p['family_members']}\n- Annual Budget: INR {p['budget']:,}\n- Pre-Existing Health Conditions: {p['pre_existing_conditions']}"
+            with card_mid:
+                st.markdown(f"<h4 style='margin: 0; color: #1E293B; font-weight: 700;'>{p_name}</h4>", unsafe_allow_html=True)
                 
-                for token in generator.stream_response(
-                    query=user_query,
-                    chunks=retrieved_chunks,
-                    session_id=st.session_state["session_id"],
-                    user_profile=user_profile_str
-                ):
-                    full_text += token
-                    response_placeholder.markdown(full_text + "▌")
+                m_col1, m_col2, m_col3 = st.columns(3)
+                with m_col1:
+                    st.markdown(f"<span style='color: #64748B; font-size: 0.85rem;'>Life cover</span><br><b style='font-size: 1.05rem;'>₹{life_cover}</b>", unsafe_allow_html=True)
+                with m_col2:
+                    st.markdown(f"<span style='color: #64748B; font-size: 0.85rem;'>Cover till age</span><br><b style='font-size: 1.05rem;'>{cover_till}</b>", unsafe_allow_html=True)
+                with m_col3:
+                    st.markdown(f"<span style='color: #64748B; font-size: 0.85rem;'>Claim settled</span><br><b style='color: #16A34A; font-size: 1.05rem;'>{p_csr}%</b>", unsafe_allow_html=True)
                 
-                response_placeholder.markdown(full_text)
-
-                # Show citations expander
-                if retrieved_chunks:
-                    with st.expander("🔍 Verified Policy Sources & Rerank Scores"):
-                        for idx, chunk in enumerate(retrieved_chunks, 1):
-                            meta = chunk.get("metadata", {})
-                            policy_name = chunk.get("policy_name") or meta.get("policy_name", "Policy")
-                            page = meta.get("page", 1)
-                            score = chunk.get("rerank_score", 0.0)
-                            st.markdown(f"**Source {idx}:** `{policy_name}` | **Page:** {page} | **Re-rank Score:** `{score:.4f}`")
-                            st.caption(f'"{chunk.get("content", "")[:200]}..."')
-
-            st.session_state["chat_history"].append({"role": "assistant", "content": full_text})
-
+                pills_html = " ".join([f"<span style='background-color: #F1F5F9; color: #475569; padding: 3px 8px; border-radius: 6px; font-size: 0.75rem; margin-right: 4px; display: inline-block; margin-top: 5px;'>{h}</span>" for h in p_highlights])
+                st.markdown(f"<div style='margin-top: 0.3rem;'>{pills_html}</div>", unsafe_allow_html=True)
+                
+            with card_right:
+                term_suffix = "/ yr" if yearly else "/ month"
+                discount_html = "<span style='background-color: #DCFCE7; color: #166534; padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; font-weight: bold;'>5% Online Discount</span><br>" if yearly else ""
+                
+                st.markdown(f"""
+                <div style='text-align: right; margin-bottom: 0.5rem;'>
+                    {discount_html}
+                    <span style='font-size: 1.35rem; font-weight: 800; color: #EA580C;'>₹{p_premium:,}{term_suffix}</span>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                act_col1, act_col2 = st.columns([1, 3.2])
+                with act_col1:
+                    if st.button(heart_emoji, key=f"fav_{p_id}", help="Toggle Shortlist", use_container_width=True):
+                        toggle_interested_policy(p_name)
+                        st.rerun()
+                with act_col2:
+                    if st.button("📋 Plan Details", key=f"preview_btn_{p_id}", use_container_width=True, type="primary"):
+                        st.session_state["preview_policy_id"] = p_id
+                        st.session_state["preview_policy_name"] = p_name
+                        st.session_state["preview_eli5_summary"] = None
+                        st.session_state["preview_query_answer"] = None
+                        st.session_state["preview_query"] = None
+                        st.rerun()
 
 # ==========================================
 # TAB 2: DUAL-POLICY COMPARISON ENGINE
@@ -494,7 +706,6 @@ with tab2:
             add_interested_policy(policy_a_name)
 
         with col_b:
-            # Default to 2nd policy if available
             default_index = 1 if len(policy_names_list) > 1 else 0
             policy_b_name = st.selectbox("Select Policy B", options=policy_names_list, index=default_index)
             policy_b_id = next(p["policy_id"] for p in policies_list if p["policy_name"] == policy_b_name)
@@ -509,7 +720,7 @@ with tab2:
                     st.markdown("### 📊 Policy Comparison Matrix (Served from Cache)")
                     st.markdown(cached_comparison)
                 else:
-                    with st.spinner(f"Retrieving policy details & comparing {policy_a_name} vs {policy_b_name}..."):
+                    with st.spinner(f"Comparing {policy_a_name} vs {policy_b_name}..."):
                         chunks_a = retriever.retrieve_and_rerank(
                             query="room rent capping pre post hospitalization waiting period copay clause",
                             policy_id=policy_a_id,
@@ -531,7 +742,6 @@ with tab2:
 
                         st.markdown("### 📊 Policy Comparison Matrix")
                         st.markdown(matrix_md)
-
 
 # ==========================================
 # TAB 3: AI POLICY RECOMMENDER
@@ -560,6 +770,7 @@ with tab3:
             "Minimize Waiting Period for Pre-Existing Conditions",
             "Zero Co-payment"
         ],
+        key="recommender_focus_goal",
         help="The AI Recommender will weigh scores and benefits based on this priority."
     )
 
@@ -569,7 +780,6 @@ with tab3:
 
     if st.button("💡 Calculate Policy Suitability & Recommend", use_container_width=True):
         with st.spinner("Analyzing policy rules against customer profile..."):
-            # Fetch context across all policies
             all_chunks = retriever.retrieve_and_rerank(
                 query="room rent limit pre existing disease waiting period entry age co pay premium budget",
                 user_session_id=st.session_state["session_id"],
@@ -596,3 +806,104 @@ with tab3:
                     meta = chunk.get("metadata", {})
                     pname = chunk.get("policy_name") or meta.get("policy_name", "Policy")
                     st.markdown(f"- **{pname}** (Page {meta.get('page', 1)})")
+
+# --- PERSISTENT CHATBOT AT THE BOTTOM ---
+st.divider()
+chat_toggle_col1, chat_toggle_col2 = st.columns([5, 2])
+with chat_toggle_col2:
+    chat_btn_label = "💬 Hide Copilot Chat" if st.session_state["show_chatbot"] else "💬 Open Copilot Chat"
+    if st.button(chat_btn_label, key="toggle_chat_btn", use_container_width=True):
+        st.session_state["show_chatbot"] = not st.session_state["show_chatbot"]
+        st.rerun()
+
+if st.session_state["show_chatbot"]:
+    st.markdown("### 💬 Insurance Copilot Chat")
+    st.caption("Ask queries about policy rules, coverages, limits, or general terms.")
+    
+    chat_policy_options = ["All Policies"] + [p["policy_name"] for p in policies_list]
+    chat_focus = st.selectbox(
+        "Chat Focus",
+        options=chat_policy_options,
+        key="chat_focus_select"
+    )
+    
+    c_col1, c_col2 = st.columns([5, 2])
+    with c_col2:
+        if st.button("🧹 Clear Chat History", key="clear_chat_history_btn", use_container_width=True):
+            st.session_state["chat_history"] = []
+            redis_mgr.clear_session(st.session_state["session_id"])
+            st.rerun()
+            
+    chat_container = st.container(height=350)
+    with chat_container:
+        for msg in st.session_state["chat_history"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                
+    user_query = st.chat_input("Ask a question about policies...", key="chat_input_query")
+    
+    if user_query:
+        is_allowed, count, ttl = redis_mgr.check_rate_limit(st.session_state["session_id"], limit=15, window=60)
+        if not is_allowed:
+            st.error(f"Rate limit exceeded ({count}/15 requests). Please wait {ttl} seconds.")
+        else:
+            selected_policy_id = None
+            if chat_focus != "All Policies":
+                selected_policy_id = next((p["policy_id"] for p in policies_list if p["policy_name"] == chat_focus), None)
+                add_interested_policy(chat_focus)
+            else:
+                for p in policies_list:
+                    if p["policy_name"].lower() in user_query.lower():
+                        add_interested_policy(p["policy_name"])
+            
+            st.session_state["chat_history"].append({"role": "user", "content": user_query})
+            with chat_container:
+                with st.chat_message("user"):
+                    st.markdown(user_query)
+            
+            with chat_container:
+                with st.chat_message("assistant"):
+                    response_placeholder = st.empty()
+                    full_text = ""
+                    
+                    condensed_query = generator.condense_question(
+                        query=user_query,
+                        session_id=st.session_state["session_id"]
+                    )
+                    
+                    retrieved_chunks = retriever.retrieve_and_rerank(
+                        query=condensed_query,
+                        policy_id=selected_policy_id,
+                        user_session_id=st.session_state["session_id"],
+                        top_k_initial=10,
+                        top_k_final=3
+                    )
+                    
+                    user_profile_str = "None"
+                    if st.session_state.get("user_profile"):
+                        p = st.session_state["user_profile"]
+                        user_profile_str = f"- Age: {p['age']}\n- Family Members to Cover: {p['family_members']}\n- Annual Budget: INR {p['budget']:,}\n- Pre-Existing Health Conditions: {p['pre_existing_conditions']}"
+                    
+                    for token in generator.stream_response(
+                        query=user_query,
+                        chunks=retrieved_chunks,
+                        session_id=st.session_state["session_id"],
+                        user_profile=user_profile_str
+                    ):
+                        full_text += token
+                        response_placeholder.markdown(full_text + "▌")
+                    
+                    response_placeholder.markdown(full_text)
+                    
+                    if retrieved_chunks:
+                        with st.expander("🔍 Verified Sources"):
+                            for idx, chunk in enumerate(retrieved_chunks, 1):
+                                meta = chunk.get("metadata", {})
+                                p_name = chunk.get("policy_name") or meta.get("policy_name", "Policy")
+                                page = meta.get("page", 1)
+                                score = chunk.get("rerank_score", 0.0)
+                                st.markdown(f"**Source {idx}:** `{p_name}` | **Page:** {page} | **Score:** `{score:.4f}`")
+                                st.caption(f'"{chunk.get("content", "")[:150]}..."')
+            
+            st.session_state["chat_history"].append({"role": "assistant", "content": full_text})
+            st.rerun()

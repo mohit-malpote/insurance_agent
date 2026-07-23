@@ -546,3 +546,32 @@ class NeonClient:
             return False
         finally:
             conn.close()
+
+    def get_policy_content(self, policy_id: str) -> str:
+        """Fetches all text content chunks for a specific policy concatenated."""
+        conn = self.get_connection()
+        try:
+            if self.use_sqlite_fallback:
+                cur = conn.cursor()
+                cur.execute("SELECT content FROM insurance_docs WHERE policy_id = ? ORDER BY id ASC;", (policy_id,))
+                rows = cur.fetchall()
+                return "\n\n".join([row["content"] for row in rows])
+            else:
+                cursor_kwargs = {"row_factory": dict_row} if USE_PSYCOPG3 else {"cursor_factory": RealDictCursor}
+                with conn.cursor(**cursor_kwargs) as cur:
+                    cur.execute("SELECT content FROM insurance_docs WHERE policy_id = %s ORDER BY id ASC;", (policy_id,))
+                    rows = cur.fetchall()
+                    content_list = []
+                    for row in rows:
+                        if hasattr(row, "keys") or isinstance(row, dict) or isinstance(row, sqlite3.Row):
+                            content_list.append(row["content"])
+                        elif isinstance(row, tuple) or isinstance(row, list):
+                            content_list.append(row[0])
+                        else:
+                            content_list.append(str(row))
+                    return "\n\n".join(content_list)
+        except Exception as e:
+            logger.error("Error fetching policy content for %s: %s", policy_id, e)
+            return ""
+        finally:
+            conn.close()

@@ -253,6 +253,19 @@ Affordable premium structure designed for tier-2 and tier-3 city coverage with w
     }
 ]
 
+PDF_POLICIES = [
+    {"id": "policy_1", "name": "Digit Glow Plus Term Life Insurance", "filename": "policy_1.pdf"},
+    {"id": "policy_2", "name": "Bajaj Life Insurance Term Plan", "filename": "policy_2.pdf"},
+    {"id": "policy_3", "name": "LIC New Jeevan Anand", "filename": "policy_3.pdf"},
+    {"id": "policy_4", "name": "LIC Nav Jeevan Shree", "filename": "policy_4.pdf"},
+    {"id": "policy_5", "name": "LIC New Pension Plus", "filename": "policy_5.pdf"},
+    {"id": "policy_6", "name": "LIC New Jeevan Shanti", "filename": "policy_6.pdf"},
+    {"id": "policy_7", "name": "LIC Jan Suraksha", "filename": "policy_7.pdf"},
+    {"id": "policy_8", "name": "LIC Protection Plus", "filename": "policy_8.pdf"},
+    {"id": "policy_9", "name": "LIC Nivesh Plus", "filename": "policy_9.pdf"},
+    {"id": "policy_10", "name": "LIC New Jeevan Sathi", "filename": "policy_10.pdf"},
+]
+
 def create_sample_policy_files(target_dir: str):
     """Creates local text policy files in data/policies/ directory."""
     os.makedirs(target_dir, exist_ok=True)
@@ -264,7 +277,7 @@ def create_sample_policy_files(target_dir: str):
         logger.info("Created policy file: %s", filepath)
 
 def ingest_all_policies():
-    """Ingests all sample policies into Neon PostgreSQL."""
+    """Ingests all sample policies (both text summaries and PDFs) into active database."""
     policies_dir = os.path.join(BASE_DIR, "data", "policies")
     create_sample_policy_files(policies_dir)
 
@@ -278,13 +291,15 @@ def ingest_all_policies():
         logger.warning("DB schema initialization warning: %s", e)
 
     total_chunks = 0
+    
+    # 1. Ingest Text Policies
     for policy in SAMPLE_POLICIES:
         filepath = os.path.join(policies_dir, f"{policy['id']}.txt")
         loader = DocumentLoader(file_path=filepath, policy_id=policy["id"], policy_name=policy["name"])
         docs = loader.load()
         chunks = chunker.split_documents(docs)
         
-        # Insert into Neon
+        # Insert into active database
         count = neon.insert_documents(
             docs=chunks,
             policy_id=policy["id"],
@@ -293,9 +308,32 @@ def ingest_all_policies():
             user_session_id="global"
         )
         total_chunks += count
-        logger.info("Ingested %s: %d chunks", policy["name"], count)
+        logger.info("Ingested text policy %s: %d chunks", policy["name"], count)
 
-    logger.info("Ingestion completed! Total %d chunks ingested into Neon DB.", total_chunks)
+    # 2. Ingest PDF Policies
+    for pdf_policy in PDF_POLICIES:
+        filepath = os.path.join(policies_dir, pdf_policy["filename"])
+        if os.path.exists(filepath):
+            logger.info("Ingesting PDF policy: %s...", pdf_policy["name"])
+            loader = DocumentLoader(file_path=filepath, policy_id=pdf_policy["id"], policy_name=pdf_policy["name"])
+            try:
+                docs = loader.load()
+                chunks = chunker.split_documents(docs)
+                count = neon.insert_documents(
+                    docs=chunks,
+                    policy_id=pdf_policy["id"],
+                    policy_name=pdf_policy["name"],
+                    is_preloaded=True,
+                    user_session_id="global"
+                )
+                total_chunks += count
+                logger.info("Ingested PDF policy %s: %d chunks", pdf_policy["name"], count)
+            except Exception as pe:
+                logger.error("Failed to ingest PDF policy %s: %s", pdf_policy["name"], pe)
+        else:
+            logger.warning("PDF file not found: %s", filepath)
+
+    logger.info("Ingestion completed! Total %d chunks ingested into database.", total_chunks)
 
 if __name__ == "__main__":
     ingest_all_policies()

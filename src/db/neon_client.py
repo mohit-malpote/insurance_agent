@@ -110,20 +110,48 @@ class NeonClient:
             raise ValueError("NEON_DATABASE_URL environment variable is not configured.")
 
         clean_url = self.db_url.replace("&channel_binding=require", "").replace("?channel_binding=require&", "?").replace("?channel_binding=require", "")
-        urls_to_try = [clean_url]
+        
+        # Try to parse endpoint ID to bypass SNI issues (common with psycopg2/OpenSSL on Windows and Docker)
+        endpoint_id = None
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(clean_url)
+            host = parsed.hostname
+            if host and host.endswith(".neon.tech"):
+                prefix = host.split(".")[0]
+                endpoint_id = prefix.split("-pooler")[0]
+        except Exception as pe:
+            logger.warning("Could not extract Neon endpoint ID for SNI bypass: %s", pe)
+
+        urls_to_try = []
+        base_urls = [clean_url]
         if "-pooler." in clean_url:
-            urls_to_try.append(clean_url.replace("-pooler.", "."))
+            base_urls.append(clean_url.replace("-pooler.", "."))
+
+        for bu in base_urls:
+            # Try with options parameter first if endpoint_id is found
+            if endpoint_id and "options=endpoint" not in bu:
+                sep = "&" if "?" in bu else "?"
+                urls_to_try.append(f"{bu}{sep}options=endpoint%3D{endpoint_id}")
+            urls_to_try.append(bu)
 
         last_error = None
         for target_url in urls_to_try:
+            # Append connect_timeout=3 parameter to prevent long network hangs
+            sep = "&" if "?" in target_url else "?"
+            timed_url = f"{target_url}{sep}connect_timeout=3"
             for attempt in range(1, 2):
                 try:
                     if USE_PSYCOPG3:
-                        return psycopg.connect(target_url, autocommit=False)
+                        return psycopg.connect(timed_url, autocommit=False)
                     elif USE_PSYCOPG3 is False:
-                        return psycopg2.connect(target_url)
+                        return psycopg2.connect(timed_url)
                 except Exception as e:
                     last_error = e
+                    # If it's a network timeout, raise it immediately to trigger fallback fast
+                    err_msg = str(e).lower()
+                    if "timeout" in err_msg or "timed out" in err_msg or "expired" in err_msg:
+                        raise e
 
         raise last_error or RuntimeError("PostgreSQL connection failed.")
 

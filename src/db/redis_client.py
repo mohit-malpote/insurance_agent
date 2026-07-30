@@ -27,7 +27,12 @@ class RedisManager:
 
     def _connect(self):
         try:
-            self._client = redis.Redis.from_url(self.redis_url, socket_timeout=3, decode_responses=True)
+            self._client = redis.Redis.from_url(
+                self.redis_url, 
+                socket_timeout=3, 
+                socket_connect_timeout=3, 
+                decode_responses=True
+            )
             self._client.ping()
             self._is_available = True
             logger.info("Successfully connected to Redis at %s", self.redis_url)

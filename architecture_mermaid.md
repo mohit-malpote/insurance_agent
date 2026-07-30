@@ -17,6 +17,8 @@ You can copy the Mermaid code below and import it directly into **Excalidraw** o
 
 ## 📊 Mermaid.js Code
 
+### 1. High-Level System Architecture Overview
+
 ```mermaid
 flowchart TD
     %% Node Styles
@@ -27,124 +29,178 @@ flowchart TD
     classDef cache fill:#FEE2E2,stroke:#DC2626,stroke-width:2px,color:#0F172A;
     classDef trace fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#0F172A;
 
-    %% Streamlit UI Layer
-    subgraph UI_Layer ["Streamlit Frontend Layer (app.py)"]
-        UI_QA["Tab 1: Policy QA Chat & PDF Upload"]:::ui
-        UI_Comp["Tab 2: Side-by-side Policy Comparison"]:::ui
-        UI_Rec["Tab 3: AI Policy Recommender & Profiles"]:::ui
-        UI_Float["WhatsApp/Meta AI Styled Float Button"]:::ui
+    subgraph UI_Layer ["Streamlit UI Layer"]
+        UI["Streamlit Frontend (app.py)"]:::ui
     end
 
-    %% Redis Cache & Rate Limiting Layer
-    subgraph Cache_Layer ["Redis Cache & Rate Limiting (src/db/redis_client.py)"]
-        Redis_Limit["Sliding Window Rate Limiter <br> (zremrangebyscore / zadd)"]:::cache
-        Redis_Cache["Response & ELI5 Cache <br> (cache:prompt / cache:summary)"]:::cache
-        Redis_Comp["Comparison Cache <br> (cache:comparison:id_a:id_b)"]:::cache
-        Redis_Hist["Chat Session History <br> (RedisChatMessageHistory)"]:::cache
+    subgraph Cache_Limiting ["Cache & Rate Limiting"]
+        Redis["Redis Cache & Limiter"]:::cache
     end
 
-    %% Observability Layer
-    subgraph Obs_Layer ["LangSmith Observability (src/evaluation/langsmith_eval.py)"]
-        LS_Trace["LangSmith Client <br> (Trace Triggers & Benchmarks)"]:::trace
+    subgraph RAG_AI ["RAG & AI Orchestration"]
+        Ingestion["Ingestion Pipeline"]:::logic
+        Retrieval["RAG Retrieval & Rerank"]:::logic
+        Chains["AI Chains & Gemini LLM"]:::ai
     end
 
-    %% PDF Ingestion Pipeline
-    subgraph Ingestion_Pipeline ["PDF Document Ingestion Pipeline"]
-        PDF_In["PDF Document Upload"]:::ui
-        Doc_Load["Document Loader <br> (src/ingestion/document_loader.py)"]:::logic
-        Chunker["Document Chunker <br> (src/ingestion/chunker.py)"]:::logic
-        Embed_Gen["Embedding Generator <br> (models/gemini-embedding-001)"]:::ai
+    subgraph DB_Layer ["Database Storage Layer"]
+        DB["Neon PostgreSQL / SQLite Fallback"]:::db
     end
 
-    %% Database Storage Layer
-    subgraph DB_Layer ["Database Storage Layer (src/db/neon_client.py)"]
-        Postgres_DB["Neon PostgreSQL <br> (pgvector & GIN tsvector)"]:::db
-        SQL_Fallback["SQLite Fallback Database <br> (data/insurance_docs.db)"]:::db
+    subgraph Obs_Layer ["Observability Layer"]
+        LangSmith["LangSmith Monitoring"]:::trace
     end
 
-    %% RAG Retrieval & Reranking Layer
-    subgraph RAG_Pipeline ["RAG Retrieval & Reranking (src/chains/retriever.py)"]
-        Hybrid_Ret["Hybrid Search Engine <br> (NeonClient.hybrid_search)"]:::logic
-        BM25_Search["BM25 Keyword Search <br> (tsvector GIN Index)"]:::db
-        Cosine_Search["Dense Vector Similarity <br> (pgvector Cosine Distance)"]:::db
-        Reranker["Cross-Encoder Reranker <br> (BAAI/bge-reranker-large)"]:::ai
-    end
+    %% High-level relationships
+    UI <-->|"Request / Session & Cache Check"| Redis
+    UI -->|"Upload PDF"| Ingestion
+    Ingestion -->|"Store Vectors & Text"| DB
+    UI -->|"Query / Action"| Chains
+    Chains -->|"Retrieve Context"| Retrieval
+    Retrieval -->|"Hybrid Query"| DB
+    Chains <-->|"Cache Responses"| Redis
+    Chains -.->|"Log Traces"| LangSmith
+```
 
-    %% LLM Processing & Generation Chains
-    subgraph LLM_Chains ["AI Orchestration & LLM Chains"]
-        Condense_Chain["Condense Question Chain <br> (History + Query rewriting)"]:::ai
-        Generator_Chain["RAG Generator <br> (src/chains/generator.py)"]:::ai
-        ELI5_Chain["ELI5 Summarizer <br> (src/chains/eli5_summarizer.py)"]:::ai
-        Comp_Chain["Comparison Chain <br> (src/chains/comparison_chain.py)"]:::ai
-        Rec_Chain["Policy Recommender Chain <br> (src/chains/recommender_chain.py)"]:::ai
-        Gemini_LLM["Google Gemini API <br> (gemini-3.5-flash-lite)"]:::ai
-    end
 
-    %% Connections
+### 2. PDF Document Ingestion Pipeline
+
+```mermaid
+flowchart TD
+    %% Node Styles
+    classDef ui fill:#E0F2FE,stroke:#0284C7,stroke-width:2px,color:#0F172A;
+    classDef logic fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#0F172A;
+    classDef db fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#0F172A;
+    classDef ai fill:#F3E8FF,stroke:#7E22CE,stroke-width:2px,color:#0F172A;
+
+    %% Node Declarations
+    UI["Tab 1: Policy QA Chat (PDF Upload)"]:::ui
+    Loader["Document Loader <br> (src/ingestion/document_loader.py)"]:::logic
+    Chunker["Document Chunker <br> (src/ingestion/chunker.py)"]:::logic
+    Embed["Embedding Generator <br> (models/gemini-embedding-001)"]:::ai
+    DB_Router{"Database Router <br> (src/db/neon_client.py)"}:::logic
+    Neon["Neon PostgreSQL <br> (pgvector & GIN index)"]:::db
+    SQLite["SQLite Fallback Database <br> (data/insurance_docs.db)"]:::db
+
+    %% Links
+    UI -->|"1. Upload File"| Loader
+    Loader -->|"2. Parse Pages & Metadata"| Chunker
+    Chunker -->|"3. Recursive Text Splitting"| Embed
+    Embed -->|"4. Generate 768d Vectors"| DB_Router
+    DB_Router -->|"Primary Write"| Neon
+    DB_Router -.->|"Fallback if Neon offline"| SQLite
+```
+
+
+### 3. Policy QA & RAG Retrieval Flow
+
+```mermaid
+flowchart TD
+    %% Node Styles
+    classDef ui fill:#E0F2FE,stroke:#0284C7,stroke-width:2px,color:#0F172A;
+    classDef logic fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#0F172A;
+    classDef db fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#0F172A;
+    classDef ai fill:#F3E8FF,stroke:#7E22CE,stroke-width:2px,color:#0F172A;
+    classDef cache fill:#FEE2E2,stroke:#DC2626,stroke-width:2px,color:#0F172A;
+    classDef trace fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#0F172A;
+
+    %% Node Declarations
+    UI["Tab 1: Chat Input"]:::ui
+    Limit["Sliding Window Rate Limiter"]:::cache
+    Condense["Condense Question Chain <br> (src/chains/prompts.py)"]:::ai
+    Hist["Chat Session History <br> (RedisChatMessageHistory)"]:::cache
+    Hybrid["Hybrid Search Engine <br> (src/chains/retriever.py)"]:::logic
+    Cosine["Cosine Distance Search <br> (pgvector)"]:::db
+    BM25["Full-Text Keyword Search <br> (tsvector GIN)"]:::db
+    DB["Neon PostgreSQL / SQLite"]:::db
+    Rerank["Cross-Encoder Reranker <br> (bge-reranker-large)"]:::ai
+    Generator["RAG Generator Chain <br> (src/chains/generator.py)"]:::ai
+    Cache_Check{"Cache Hit?"}
+    Return_Cache["Retrieve Cached Answer"]:::cache
+    Gemini["Google Gemini API <br> (gemini-3.5-flash-lite)"]:::ai
+    Response_Cache["Response Cache <br> (cache:prompt)"]:::cache
+    LangSmith["LangSmith Client"]:::trace
+
+    %% Flow / Links
+    UI -->|"1. Submit Question"| Limit
+    Limit -->|"Passed Rate Limit Check"| Condense
+    Condense <-->|"Fetch History"| Hist
+    Condense -->|"2. Standalone Query"| Hybrid
     
-    %% User Interactions & Security
-    UI_QA -->|"1. Rate Limit Check"| Redis_Limit
-    UI_Comp -->|"1. Rate Limit Check"| Redis_Limit
-    UI_Rec -->|"1. Rate Limit Check"| Redis_Limit
-
-    %% Ingestion Flow
-    UI_QA -->|"Upload custom PDF"| PDF_In
-    PDF_In --> Doc_Load
-    Doc_Load --> Chunker
-    Chunker -->|"Generate 768d vectors"| Embed_Gen
-    Embed_Gen -->|"Store text & embeddings"| DB_Layer
-
-    %% Database Router
-    DB_Layer -->|"Primary DB Write/Read"| Postgres_DB
-    DB_Layer -.->|"Fallback if PG offline"| SQL_Fallback
-
-    %% QA Chat Flow
-    UI_QA -->|"Send Message / Question"| Condense_Chain
-    Condense_Chain -->|"Fetch Session History"| Redis_Hist
-    Condense_Chain -->|"Rewrite standalone query"| Hybrid_Ret
+    subgraph Hybrid_Retrieval ["Hybrid Retrieval"]
+        Hybrid -->|"Dense Vector Query"| Cosine
+        Hybrid -->|"Keyword Query"| BM25
+        Cosine -->|"Query Chunks"| DB
+        BM25 -->|"Query Keywords"| DB
+    end
     
-    %% Retrieval Flow
-    Hybrid_Ret -->|"Compute Cosine Distance"| Cosine_Search
-    Hybrid_Ret -->|"Compute Full-Text Match"| BM25_Search
-    Cosine_Search -->|"Query Vectors"| Postgres_DB
-    BM25_Search -->|"Query Keywords"| Postgres_DB
+    DB -->|"Return Top 10 Candidates"| Rerank
+    Rerank -->|"3. Top 3 Relevant Chunks"| Generator
+    Generator -->|"4. Cache Check"| Cache_Check
     
-    Postgres_DB -->|"Return Top 10 Chunks"| Hybrid_Ret
-    Hybrid_Ret -->|"Re-score candidate pairs"| Reranker
-    Reranker -->|"Select Top 3 Chunks"| Generator_Chain
+    Cache_Check -->|"Yes"| Return_Cache
+    Cache_Check -->|"No"| Gemini
+    
+    Return_Cache -->|"Render stream"| UI
+    
+    Gemini -->|"5. Generate Streaming Response"| UI
+    Gemini -->|"Update History"| Hist
+    Gemini -->|"Save to Cache"| Response_Cache
+    Gemini -.->|"Trace Log"| LangSmith
+```
 
-    %% LLM Generation & Caching
-    Generator_Chain -->|"Check exact cache"| Redis_Cache
-    Generator_Chain -->|"Construct System Context Prompt"| Gemini_LLM
-    Gemini_LLM -->|"Stream Response Tokens"| UI_QA
-    Gemini_LLM -->|"Append Conversation"| Redis_Hist
-    Gemini_LLM -->|"Write to Cache"| Redis_Cache
 
-    %% ELI5 Flow
-    UI_QA -->|"Trigger ELI5 Explainer"| ELI5_Chain
-    ELI5_Chain -->|"Check cached summary"| Redis_Cache
-    ELI5_Chain -->|"Retrieve policy content"| Hybrid_Ret
-    ELI5_Chain -->|"Prompt Simple Explanation"| Gemini_LLM
-    Gemini_LLM -->|"Display ELI5 response"| UI_QA
-    Gemini_LLM -->|"Cache Summary"| Redis_Cache
+### 4. Comparisons, Recommendations, & ELI5 Explainer
 
-    %% Comparison Flow
-    UI_Comp -->|"Compare Selected Policies"| Comp_Chain
-    Comp_Chain -->|"Check comparison cache"| Redis_Comp
-    Comp_Chain -->|"Retrieve contexts (A & B)"| Hybrid_Ret
-    Comp_Chain -->|"Form comparison prompt"| Gemini_LLM
-    Gemini_LLM -->|"Display matrix table"| UI_Comp
-    Gemini_LLM -->|"Cache comparison table"| Redis_Comp
+```mermaid
+flowchart TD
+    %% Node Styles
+    classDef ui fill:#E0F2FE,stroke:#0284C7,stroke-width:2px,color:#0F172A;
+    classDef logic fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#0F172A;
+    classDef db fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#0F172A;
+    classDef ai fill:#F3E8FF,stroke:#7E22CE,stroke-width:2px,color:#0F172A;
+    classDef cache fill:#FEE2E2,stroke:#DC2626,stroke-width:2px,color:#0F172A;
 
-    %% Recommender Flow
-    UI_Rec -->|"Onboard / Profile submit"| DB_Layer
-    UI_Rec -->|"Get Policy Suggestion"| Rec_Chain
-    Rec_Chain -->|"Retrieve match policies"| Hybrid_Ret
-    Rec_Chain -->|"Compute match matrix"| Gemini_LLM
-    Gemini_LLM -->|"Show Compatibility Score (%)"| UI_Rec
+    %% Node Declarations
+    UI_Comp["Tab 2: Side-by-side Comparison"]:::ui
+    UI_Rec["Tab 3: AI Recommender"]:::ui
+    UI_QA["Tab 1: ELI5 Trigger"]:::ui
+    Comp_Chain["Comparison Chain <br> (src/chains/comparison_chain.py)"]:::ai
+    Rec_Chain["Policy Recommender Chain <br> (src/chains/recommender_chain.py)"]:::ai
+    ELI5_Chain["ELI5 Summarizer Chain <br> (src/chains/eli5_summarizer.py)"]:::ai
+    Cache_Comp{"Comparison Cache <br> (cache:comparison:id_a:id_b)"}:::cache
+    Cache_ELI5{"Summary Cache <br> (cache:summary)"}:::cache
+    Retrieve_Comp["Retrieve contexts A & B <br> (Hybrid Search)"]:::logic
+    Retrieve_ELI5["Retrieve policy content <br> (Hybrid Search)"]:::logic
+    Retrieve_Rec["Retrieve Candidate Policies <br> (Hybrid Search)"]:::logic
+    Gemini_Comp["Gemini LLM <br> (Generate comparison matrix)"]:::ai
+    Gemini_ELI5["Gemini LLM <br> (Generate simple summary)"]:::ai
+    Gemini_Rec["Gemini LLM <br> (Compute Compatibility Scores)"]:::ai
 
-    %% Observability Tracking
-    Gemini_LLM -.->|"Trace Log Execution"| LS_Trace
+    %% Links
+    UI_Comp -->|"Compare Policies"| Comp_Chain
+    UI_Rec -->|"Submit Profile & Request Suggestion"| Rec_Chain
+    UI_QA -->|"Request Simplification"| ELI5_Chain
+
+    Comp_Chain -->|"Check Cache"| Cache_Comp
+    ELI5_Chain -->|"Check Cache"| Cache_ELI5
+    
+    Cache_Comp -->|"Miss"| Retrieve_Comp
+    Cache_ELI5 -->|"Miss"| Retrieve_ELI5
+
+    Retrieve_Comp --> Gemini_Comp
+    Retrieve_ELI5 --> Gemini_ELI5
+    
+    Rec_Chain -->|"Retrieve matching policies"| Retrieve_Rec
+    Retrieve_Rec --> Gemini_Rec
+
+    Gemini_Comp -->|"Cache result & Display matrix table"| UI_Comp
+    Cache_Comp -->|"Hit"| UI_Comp
+    
+    Gemini_ELI5 -->|"Cache summary & Display simplified text"| UI_QA
+    Cache_ELI5 -->|"Hit"| UI_QA
+    
+    Gemini_Rec -->|"Display Compatibility Score (%)"| UI_Rec
 ```
 
 ---
